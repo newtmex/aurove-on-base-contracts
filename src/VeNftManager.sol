@@ -6,24 +6,26 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
-import {ISaeroVeNftManager} from "./ISaeroVeNftManager.sol";
+import {IVeNftManager} from "./IVeNftManager.sol";
 import {IOwner} from "./vendor/IOwner.sol";
 import {IAeroVoter} from "./vendor/aero/IAeroVoter.sol";
 import {IVotingEscrow} from "./vendor/aero/IVotingEscrow.sol";
 
-/// @title SaeroVeNftManager
+/// @title VeNftManager
 /// @notice Owns one Aero sAERO and forwards allocate through allow-listed voters.
 /// @dev Architecture mirrors Mezo `VeNftManager`:
 ///      - single `mTokenId` registered via `safeTransferFrom` / `onERC721Received`
-///      - ledger owner controls vote/swap/voter allow-lists
+///      - ledger owner controls vote/swap/voter allow-lists and vault wiring
 ///      - vote maintainers forward votes; manager is not Ownable
+///      - deposit/withdraw custody is `Vault`'s job; manager only releases to vault
 ///      Aero has no Mezo MANAGED aggregation type; any sAERO id may become `mTokenId` once.
-contract SaeroVeNftManager is ReentrancyGuard, ISaeroVeNftManager {
+contract VeNftManager is ReentrancyGuard, IVeNftManager {
     using SafeERC20 for IERC20;
 
     address private immutable _votingEscrow;
 
     address private _ledger;
+    address private _vault;
     uint256 private _mTokenId;
     mapping(address account => bool allowed) private _voteMaintainers;
     mapping(address account => bool allowed) private _swapMaintainers;
@@ -47,32 +49,37 @@ contract SaeroVeNftManager is ReentrancyGuard, ISaeroVeNftManager {
                            CONFIGURATION VIEWS
     //////////////////////////////////////////////////////////////*/
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function votingEscrow() external view override returns (address) {
         return _votingEscrow;
     }
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function ledger() external view override returns (address) {
         return _ledger;
     }
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
+    function vault() external view override returns (address) {
+        return _vault;
+    }
+
+    /// @inheritdoc IVeNftManager
     function mTokenId() external view override returns (uint256) {
         return _mTokenId;
     }
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function voteMaintainers(address account) external view override returns (bool) {
         return _voteMaintainers[account];
     }
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function swapMaintainers(address account) external view override returns (bool) {
         return _swapMaintainers[account];
     }
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function allowedVoters(address voter) external view override returns (bool) {
         return _allowedVoters[voter];
     }
@@ -81,7 +88,7 @@ contract SaeroVeNftManager is ReentrancyGuard, ISaeroVeNftManager {
                          ALLOWLIST ADMINISTRATION
     //////////////////////////////////////////////////////////////*/
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function setLedger(address newLedger) external override onlyLedgerOwner {
         if (newLedger == address(0)) revert ZeroAddress();
         // Touch owner() so a non-Ownable ledger cannot be installed.
@@ -91,7 +98,15 @@ contract SaeroVeNftManager is ReentrancyGuard, ISaeroVeNftManager {
         emit LedgerUpdated(previous, newLedger);
     }
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
+    function setVault(address newVault) external override onlyLedgerOwner {
+        if (newVault == address(0)) revert ZeroAddress();
+        address previous = _vault;
+        _vault = newVault;
+        emit VaultUpdated(previous, newVault);
+    }
+
+    /// @inheritdoc IVeNftManager
     function setVoteMaintainerAllowed(address account, bool allowed)
         external
         override
@@ -102,7 +117,7 @@ contract SaeroVeNftManager is ReentrancyGuard, ISaeroVeNftManager {
         emit SetVoteMaintainerAllowed(account, allowed);
     }
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function setSwapMaintainerAllowed(address account, bool allowed)
         external
         override
@@ -113,7 +128,7 @@ contract SaeroVeNftManager is ReentrancyGuard, ISaeroVeNftManager {
         emit SetSwapMaintainerAllowed(account, allowed);
     }
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function setVoterAllowed(address voter, bool allowed) external override onlyLedgerOwner {
         if (voter == address(0)) revert ZeroAddress();
         _allowedVoters[voter] = allowed;
@@ -124,7 +139,7 @@ contract SaeroVeNftManager is ReentrancyGuard, ISaeroVeNftManager {
                           VOTE-MAINTAINER ACTIONS
     //////////////////////////////////////////////////////////////*/
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function allocate(
         IAeroVoter voter,
         IAeroVoter.ChainAllocationDispatch[] calldata chainDispatches,
@@ -143,7 +158,7 @@ contract SaeroVeNftManager is ReentrancyGuard, ISaeroVeNftManager {
                           SWAP-MAINTAINER ACTIONS
     //////////////////////////////////////////////////////////////*/
 
-    /// @inheritdoc ISaeroVeNftManager
+    /// @inheritdoc IVeNftManager
     function withdrawTokens(IERC20 token, uint256 amount) external override nonReentrant {
         if (address(token) == address(0)) revert ZeroAddress();
         if (!_swapMaintainers[msg.sender]) revert UnauthorizedSwapMaintainer(msg.sender);
@@ -152,18 +167,18 @@ contract SaeroVeNftManager is ReentrancyGuard, ISaeroVeNftManager {
     }
 
     /*//////////////////////////////////////////////////////////////
-                            LEDGER-OWNER RESCUE
+                              VAULT RELEASE
     //////////////////////////////////////////////////////////////*/
 
-    /// @inheritdoc ISaeroVeNftManager
-    /// @dev Mezo keeps the managed NFT on the manager permanently; Base needs an explicit
-    ///      rescue until a Vault/Ledger stack owns recovery. Clears `mTokenId` after transfer.
-    function rescueManagedToken(address to) external override nonReentrant onlyLedgerOwner {
-        if (to == address(0)) revert ZeroAddress();
+    /// @inheritdoc IVeNftManager
+    function releaseManagedToVault() external override nonReentrant {
+        address vault_ = _vault;
+        if (vault_ == address(0)) revert VaultNotSet();
+        if (msg.sender != vault_) revert UnauthorizedVault(msg.sender);
         uint256 managedTokenId = _requireManagedTokenId();
         _mTokenId = 0;
-        IVotingEscrow(_votingEscrow).transferFrom(address(this), to, managedTokenId);
-        emit RescueManagedToken(to, managedTokenId);
+        IVotingEscrow(_votingEscrow).transferFrom(address(this), vault_, managedTokenId);
+        emit ManagedTokenReleased(vault_, managedTokenId);
     }
 
     /*//////////////////////////////////////////////////////////////

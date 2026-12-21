@@ -6,13 +6,13 @@ import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Recei
 
 import {IAeroVoter} from "./vendor/aero/IAeroVoter.sol";
 
-/// @title ISaeroVeNftManager
-/// @notice Mezo-shaped manager for one Aero sAERO position: allow-lists + vote forwarding.
-/// @dev Mirrors `aurove/core` VeNftManager architecture without Mezo managed-aggregation or rebases.
-interface ISaeroVeNftManager is IERC721Receiver {
+/// @title IVeNftManager
+/// @notice Mezo-named manager for one Aero sAERO position: allow-lists + vote forwarding.
+/// @dev Mirrors `aurove/core` VeNftManager. Custody deposit/withdraw lives on `Vault`, not here.
+interface IVeNftManager is IERC721Receiver {
     error ZeroAddress();
-    error InvalidLedgerCaller(address caller);
     error UnauthorizedLedgerOwner(address caller);
+    error UnauthorizedVault(address caller);
     error UnauthorizedVoteMaintainer(address account);
     error UnauthorizedSwapMaintainer(address account);
     error VoterNotAllowed(address voter);
@@ -20,24 +20,28 @@ interface ISaeroVeNftManager is IERC721Receiver {
     error InvalidManagedTokenId(uint256 tokenId);
     error ManagedTokenNotSet();
     error ManagedTokenAlreadySet(uint256 mTokenId);
+    error VaultNotSet();
 
     event SetVoteMaintainerAllowed(address indexed account, bool allowed);
     event SetSwapMaintainerAllowed(address indexed account, bool allowed);
     event SetVoterAllowed(address indexed voter, bool allowed);
     event LedgerUpdated(address indexed previousLedger, address indexed newLedger);
+    event VaultUpdated(address indexed previousVault, address indexed newVault);
     event ManagedTokenSet(uint256 indexed mTokenId);
+    event ManagedTokenReleased(address indexed vault, uint256 indexed mTokenId);
     event Allocate(address indexed maintainer, address indexed voter, uint256 indexed mTokenId);
     event WithdrawTokens(address indexed caller, address indexed token, uint256 amount);
-    event RescueManagedToken(address indexed to, uint256 indexed mTokenId);
 
     function votingEscrow() external view returns (address);
     function ledger() external view returns (address);
+    function vault() external view returns (address);
     function mTokenId() external view returns (uint256);
     function voteMaintainers(address account) external view returns (bool);
     function swapMaintainers(address account) external view returns (bool);
     function allowedVoters(address voter) external view returns (bool);
 
     function setLedger(address newLedger) external;
+    function setVault(address newVault) external;
     function setVoteMaintainerAllowed(address account, bool allowed) external;
     function setSwapMaintainerAllowed(address account, bool allowed) external;
     function setVoterAllowed(address voter, bool allowed) external;
@@ -52,6 +56,6 @@ interface ISaeroVeNftManager is IERC721Receiver {
 
     function withdrawTokens(IERC20 token, uint256 amount) external;
 
-    /// @notice Ledger-owner rescue of the managed NFT (Base stand-in until a full Vault exists).
-    function rescueManagedToken(address to) external;
+    /// @notice Release `mTokenId` to the registered Vault. Vault-only; clears registration.
+    function releaseManagedToVault() external;
 }

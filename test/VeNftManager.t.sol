@@ -7,8 +7,10 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
-import {SaeroVeNftManager} from "../src/SaeroVeNftManager.sol";
-import {ISaeroVeNftManager} from "../src/ISaeroVeNftManager.sol";
+import {VeNftManager} from "../src/VeNftManager.sol";
+import {IVeNftManager} from "../src/IVeNftManager.sol";
+import {Vault} from "../src/Vault.sol";
+import {IVault} from "../src/IVault.sol";
 import {IAeroVoter} from "../src/vendor/aero/IAeroVoter.sol";
 
 contract MockSaero is ERC721 {
@@ -50,11 +52,12 @@ contract MockERC20 is ERC20 {
     }
 }
 
-contract SaeroVeNftManagerTest is Test {
+contract VeNftManagerTest is Test {
     MockSaero internal ve;
     MockVoter internal mockVoter;
     MockLedger internal ledger;
-    SaeroVeNftManager internal manager;
+    VeNftManager internal manager;
+    Vault internal vault;
 
     address internal ledgerOwner = makeAddr("ledgerOwner");
     address internal maintainer = makeAddr("maintainer");
@@ -67,9 +70,11 @@ contract SaeroVeNftManagerTest is Test {
         ve = new MockSaero();
         mockVoter = new MockVoter();
         ledger = new MockLedger(ledgerOwner);
-        manager = new SaeroVeNftManager(address(ve), address(ledger));
+        manager = new VeNftManager(address(ve), address(ledger));
+        vault = new Vault(address(ve), address(ledger), address(manager));
 
         vm.startPrank(ledgerOwner);
+        manager.setVault(address(vault));
         manager.setVoteMaintainerAllowed(maintainer, true);
         manager.setSwapMaintainerAllowed(swapper, true);
         manager.setVoterAllowed(address(mockVoter), true);
@@ -90,7 +95,7 @@ contract SaeroVeNftManagerTest is Test {
         uint256 otherId = 99;
         ve.mint(address(this), otherId);
         vm.expectRevert(
-            abi.encodeWithSelector(ISaeroVeNftManager.ManagedTokenAlreadySet.selector, TOKEN_ID)
+            abi.encodeWithSelector(IVeNftManager.ManagedTokenAlreadySet.selector, TOKEN_ID)
         );
         ve.safeTransferFrom(address(this), address(manager), otherId);
     }
@@ -104,7 +109,7 @@ contract SaeroVeNftManagerTest is Test {
     function test_allowlists_onlyLedgerOwner() public {
         vm.prank(stranger);
         vm.expectRevert(
-            abi.encodeWithSelector(ISaeroVeNftManager.UnauthorizedLedgerOwner.selector, stranger)
+            abi.encodeWithSelector(IVeNftManager.UnauthorizedLedgerOwner.selector, stranger)
         );
         manager.setVoteMaintainerAllowed(stranger, true);
 
@@ -120,22 +125,20 @@ contract SaeroVeNftManagerTest is Test {
             new IAeroVoter.GaugeAllocationDispatch[](0);
 
         vm.prank(maintainer);
-        vm.expectRevert(ISaeroVeNftManager.ManagedTokenNotSet.selector);
+        vm.expectRevert(IVeNftManager.ManagedTokenNotSet.selector);
         manager.allocate(IAeroVoter(address(mockVoter)), chains, gauges, maintainer);
 
         ve.safeTransferFrom(address(this), address(manager), TOKEN_ID);
 
         vm.prank(stranger);
         vm.expectRevert(
-            abi.encodeWithSelector(ISaeroVeNftManager.UnauthorizedVoteMaintainer.selector, stranger)
+            abi.encodeWithSelector(IVeNftManager.UnauthorizedVoteMaintainer.selector, stranger)
         );
         manager.allocate(IAeroVoter(address(mockVoter)), chains, gauges, stranger);
 
         address otherVoter = makeAddr("otherVoter");
         vm.prank(maintainer);
-        vm.expectRevert(
-            abi.encodeWithSelector(ISaeroVeNftManager.VoterNotAllowed.selector, otherVoter)
-        );
+        vm.expectRevert(abi.encodeWithSelector(IVeNftManager.VoterNotAllowed.selector, otherVoter));
         manager.allocate(IAeroVoter(otherVoter), chains, gauges, maintainer);
 
         vm.prank(maintainer);
@@ -151,7 +154,7 @@ contract SaeroVeNftManagerTest is Test {
 
         vm.prank(stranger);
         vm.expectRevert(
-            abi.encodeWithSelector(ISaeroVeNftManager.UnauthorizedSwapMaintainer.selector, stranger)
+            abi.encodeWithSelector(IVeNftManager.UnauthorizedSwapMaintainer.selector, stranger)
         );
         manager.withdrawTokens(IERC20(address(token)), 50);
 
@@ -160,18 +163,36 @@ contract SaeroVeNftManagerTest is Test {
         assertEq(token.balanceOf(swapper), 50);
     }
 
-    function test_rescueManagedToken_onlyLedgerOwner() public {
+    function test_releaseManagedToVault_onlyVault() public {
         ve.safeTransferFrom(address(this), address(manager), TOKEN_ID);
 
-        address recipient = makeAddr("recipient");
         vm.prank(stranger);
-        vm.expectRevert(
-            abi.encodeWithSelector(ISaeroVeNftManager.UnauthorizedLedgerOwner.selector, stranger)
-        );
-        manager.rescueManagedToken(recipient);
+        vm.expectRevert(abi.encodeWithSelector(IVeNftManager.UnauthorizedVault.selector, stranger));
+        manager.releaseManagedToVault();
 
         vm.prank(ledgerOwner);
-        manager.rescueManagedToken(recipient);
+        vault.withdrawManaged(ledgerOwner);
+
+        assertEq(manager.mTokenId(), 0);
+        assertEq(ve.ownerOf(TOKEN_ID), ledgerOwner);
+    }
+
+    function test_vault_depositAndWithdrawManaged() public {
+        ve.approve(address(vault), TOKEN_ID);
+
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(IVault.UnauthorizedLedgerOwner.selector, stranger));
+        vault.depositManaged(TOKEN_ID, address(this));
+
+        vm.prank(ledgerOwner);
+        vault.depositManaged(TOKEN_ID, address(this));
+
+        assertEq(manager.mTokenId(), TOKEN_ID);
+        assertEq(ve.ownerOf(TOKEN_ID), address(manager));
+
+        address recipient = makeAddr("recipient");
+        vm.prank(ledgerOwner);
+        vault.withdrawManaged(recipient);
 
         assertEq(manager.mTokenId(), 0);
         assertEq(ve.ownerOf(TOKEN_ID), recipient);
