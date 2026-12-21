@@ -3,7 +3,7 @@ pragma solidity ^0.8.28;
 
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 
-/// @notice Clean-room subset of Aero VotingEscrow (sAERO) used by SaeroVoteVault and fork tests.
+/// @notice Clean-room subset of Aero VotingEscrow (sAERO) used by SaeroVeNftManager and fork tests.
 /// @dev Do not vendor Dromos Restricted Use source. Extend only with public ABI surface as needed.
 interface IVotingEscrow is IERC721 {
     /// @notice Whether `account` may operate on `tokenId` (owner or approved).
