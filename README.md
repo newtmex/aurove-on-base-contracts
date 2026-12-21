@@ -14,25 +14,36 @@ Foundry contracts package for [Aurove on Base](https://github.com/newtmex/aurove
 
 Matches `aurove/grow`, `aurove/id20`, and `aurove/horizon-contracts`.
 
-## SaeroVeNftManager
+## VeNftManager and Vault
 
-Mezo-shaped manager for **one** Aero sAERO NFT (`mTokenId`), mirroring `aurove/core` `VeNftManager`:
+Mezo naming: **`VeNftManager`** forwards allocate for one sAERO (`mTokenId`); **`Vault`** custodies deposit/withdraw. They stay separate.
+
+### VeNftManager
 
 | Concern | Behaviour |
 | --- | --- |
 | Registration | First `safeTransferFrom` of sAERO into the manager sets `mTokenId` (raw `transferFrom` does not) |
-| Allow-lists | Ledger **owner** sets vote maintainers, swap maintainers, and allow-listed voters |
+| Allow-lists | Ledger **owner** sets vote maintainers, swap maintainers, allow-listed voters, and the Vault address |
 | Voting | Vote maintainers call `allocate(voter, …)` only through an allow-listed Aero `Voter` |
 | ERC-20 sweep | Swap maintainers may `withdrawTokens` |
-| Rescue | Ledger owner may `rescueManagedToken` (Base stand-in until a full Vault exists) |
+| Release | Only the registered Vault may `releaseManagedToVault` |
 
 The manager is **not** Ownable. Admin authority is `IOwner(ledger).owner()`, as on Mezo.
 
 | Role | Powers |
 | --- | --- |
-| Ledger owner | `setVoteMaintainerAllowed`, `setSwapMaintainerAllowed`, `setVoterAllowed`, `setLedger`, `rescueManagedToken` |
+| Ledger owner | `setVoteMaintainerAllowed`, `setSwapMaintainerAllowed`, `setVoterAllowed`, `setLedger`, `setVault` |
 | Vote maintainer | `allocate` → allow-listed `IAeroVoter.allocate` with `mTokenId` |
 | Swap maintainer | `withdrawTokens` |
+| Vault | `releaseManagedToVault` |
+
+### Vault
+
+| Concern | Behaviour |
+| --- | --- |
+| Deposit | Ledger owner `depositManaged(tokenId, from)` pulls sAERO and `safeTransferFrom`s it into the manager |
+| Withdraw | Ledger owner `withdrawManaged(to)` releases via the manager then transfers to `to` |
+| Voting | None — allocate stays on `VeNftManager` |
 
 Base mainnet anchors (`src/vendor/aero/AeroBaseAddresses.sol`):
 
@@ -60,7 +71,7 @@ BASE_MAINNET_RPC_URL=https://mainnet.base.org forge test --match-path test/fork 
 ## Layout
 
 ```text
-src/                 SaeroVeNftManager + vendor/aero
+src/                 VeNftManager, Vault, vendor/aero
 test/                Unit tests
 test/fork/           Base mainnet fork tests
 lib/                 forge-std + openzeppelin-contracts (git submodules)
