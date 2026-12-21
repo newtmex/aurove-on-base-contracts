@@ -14,17 +14,27 @@ Foundry contracts package for [Aurove on Base](https://github.com/newtmex/aurove
 
 Matches `aurove/grow`, `aurove/id20`, and `aurove/horizon-contracts`.
 
-## SaeroVoteVault
+## SaeroVeNftManager
 
-Custodial vault over Aero **sAERO** (VotingEscrow ERC-721). Mirrors Mezo `VeNftManager` custody at a high level: only a configured **ledger** may deposit or withdraw NFTs; **vote maintainers** call `allocate` through the vault while it owns the token.
+Mezo-shaped manager for **one** Aero sAERO NFT (`mTokenId`), mirroring `aurove/core` `VeNftManager`:
+
+| Concern | Behaviour |
+| --- | --- |
+| Registration | First `safeTransferFrom` of sAERO into the manager sets `mTokenId` (raw `transferFrom` does not) |
+| Allow-lists | Ledger **owner** sets vote maintainers, swap maintainers, and allow-listed voters |
+| Voting | Vote maintainers call `allocate(voter, …)` only through an allow-listed Aero `Voter` |
+| ERC-20 sweep | Swap maintainers may `withdrawTokens` |
+| Rescue | Ledger owner may `rescueManagedToken` (Base stand-in until a full Vault exists) |
+
+The manager is **not** Ownable. Admin authority is `IOwner(ledger).owner()`, as on Mezo.
 
 | Role | Powers |
 | --- | --- |
-| `owner` | `setLedger`, `setVoteMaintainer` |
-| `ledger` | `deposit`, `withdraw`; also the only accepted operator/`from` in `onERC721Received` |
-| `voteMaintainer` | `allocate` → Aero root `Voter.allocate` |
+| Ledger owner | `setVoteMaintainerAllowed`, `setSwapMaintainerAllowed`, `setVoterAllowed`, `setLedger`, `rescueManagedToken` |
+| Vote maintainer | `allocate` → allow-listed `IAeroVoter.allocate` with `mTokenId` |
+| Swap maintainer | `withdrawTokens` |
 
-Base mainnet anchors (see `src/vendor/aero/AeroBaseAddresses.sol`):
+Base mainnet anchors (`src/vendor/aero/AeroBaseAddresses.sol`):
 
 | Contract | Address |
 | --- | --- |
@@ -50,7 +60,7 @@ BASE_MAINNET_RPC_URL=https://mainnet.base.org forge test --match-path test/fork 
 ## Layout
 
 ```text
-src/                 Solidity sources (SaeroVoteVault + vendor/aero)
+src/                 SaeroVeNftManager + vendor/aero
 test/                Unit tests
 test/fork/           Base mainnet fork tests
 lib/                 forge-std + openzeppelin-contracts (git submodules)

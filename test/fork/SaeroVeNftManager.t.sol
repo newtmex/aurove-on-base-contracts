@@ -2,33 +2,33 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
-import {SaeroVoteVault} from "../../src/SaeroVoteVault.sol";
-import {ISaeroVoteVault} from "../../src/ISaeroVoteVault.sol";
+import {SaeroVeNftManager} from "../../src/SaeroVeNftManager.sol";
+import {ISaeroVeNftManager} from "../../src/ISaeroVeNftManager.sol";
 import {AeroBaseAddresses} from "../../src/vendor/aero/AeroBaseAddresses.sol";
 import {IAeroVoter} from "../../src/vendor/aero/IAeroVoter.sol";
 import {IVotingEscrow} from "../../src/vendor/aero/IVotingEscrow.sol";
 
-/// @notice Base mainnet fork: ledger-only sAERO custody and vote-maintainer allocate.
+contract ForkMockLedger is Ownable {
+    constructor(address owner_) Ownable(owner_) {}
+}
+
+/// @notice Base mainnet fork: Mezo-shaped SaeroVeNftManager against live VotingEscrow + Voter.
 /// @dev Prefers BASE_MAINNET_RPC_URL, then BASE_RPC_URL. Skips when the fork is unavailable.
-contract SaeroVoteVaultForkTest is Test {
+contract SaeroVeNftManagerForkTest is Test {
     string internal constant DEFAULT_RPC = "https://mainnet.base.org";
 
-    /// @dev Live activated Aero gauge observed in a successful Base allocate tx.
     address internal constant SAMPLE_GAUGE = 0x4262b2d1415345b98E656a56c2f12cDBb1118539;
-
-    /// @dev sAERO with non-zero Base chain budget at recent tip (re-checked in setUp).
     uint256 internal constant SAMPLE_TOKEN_ID = 10;
-
-    /// @dev Aero allocation cooldown (~47 hours) documented by iaero / public notes.
     uint256 internal constant ALLOCATE_COOLDOWN = 169_200;
 
     IVotingEscrow internal ve;
     IAeroVoter internal aeroVoter;
-    SaeroVoteVault internal vault;
+    ForkMockLedger internal ledger;
+    SaeroVeNftManager internal manager;
 
-    address internal owner = makeAddr("owner");
-    address internal ledger = makeAddr("ledger");
+    address internal ledgerOwner = makeAddr("ledgerOwner");
     address internal maintainer = makeAddr("maintainer");
     address internal stranger = makeAddr("stranger");
 
@@ -53,7 +53,6 @@ contract SaeroVoteVaultForkTest is Test {
 
         forkReady = block.chainid == AeroBaseAddresses.BASE_CHAIN_ID && address(ve).code.length > 0
             && address(aeroVoter).code.length > 0 && SAMPLE_GAUGE.code.length > 0;
-
         if (!forkReady) return;
 
         tokenId = SAMPLE_TOKEN_ID;
@@ -64,14 +63,13 @@ contract SaeroVoteVaultForkTest is Test {
             return;
         }
 
-        if (holder == address(0) || holder.code.length > 0) {
-            // Prefer an EOA holder so transferFrom works without special vault logic.
-            // Fall back to still attempting; many contracts allow transfer when authorized.
-        }
+        ledger = new ForkMockLedger(ledgerOwner);
+        manager = new SaeroVeNftManager(address(ve), address(ledger));
 
-        vault = new SaeroVoteVault(address(ve), address(aeroVoter), ledger, owner);
-        vm.prank(owner);
-        vault.setVoteMaintainer(maintainer, true);
+        vm.startPrank(ledgerOwner);
+        manager.setVoteMaintainerAllowed(maintainer, true);
+        manager.setVoterAllowed(address(aeroVoter), true);
+        vm.stopPrank();
     }
 
     modifier onlyFork() {
@@ -79,41 +77,25 @@ contract SaeroVoteVaultForkTest is Test {
         _;
     }
 
-    function test_fork_depositWithdraw_onlyLedger() public onlyFork {
-        _depositFromHolder();
+    function test_fork_registersManagedTokenViaSafeTransfer() public onlyFork {
+        _moveTokenToManager();
 
-        assertTrue(vault.isHeld(tokenId));
-        assertEq(ve.ownerOf(tokenId), address(vault));
+        assertEq(manager.mTokenId(), tokenId);
+        assertEq(ve.ownerOf(tokenId), address(manager));
 
-        vm.prank(stranger);
-        vm.expectRevert(
-            abi.encodeWithSelector(ISaeroVoteVault.InvalidLedgerCaller.selector, stranger)
-        );
-        vault.deposit(tokenId);
-
-        address recipient = makeAddr("recipient");
-
-        vm.prank(stranger);
-        vm.expectRevert(
-            abi.encodeWithSelector(ISaeroVoteVault.InvalidLedgerCaller.selector, stranger)
-        );
-        vault.withdraw(tokenId, recipient);
-
-        vm.prank(ledger);
-        vault.withdraw(tokenId, recipient);
-
-        assertFalse(vault.isHeld(tokenId));
-        assertEq(ve.ownerOf(tokenId), recipient);
+        vm.prank(ledgerOwner);
+        manager.rescueManagedToken(holder);
+        assertEq(manager.mTokenId(), 0);
+        assertEq(ve.ownerOf(tokenId), holder);
     }
 
-    function test_fork_allocate_onlyVoteMaintainer_andSucceeds() public onlyFork {
-        _depositFromHolder();
+    function test_fork_allocate_mezoStyleForwarding() public onlyFork {
+        _moveTokenToManager();
 
         uint256 baseBudget =
             aeroVoter.allocationChainAmounts(tokenId, AeroBaseAddresses.BASE_CHAIN_ID);
         vm.skip(baseBudget == 0);
 
-        // Live selector nests gauges per chain: (chainId, gasLimit, value, GaugeAllocation[]).
         IAeroVoter.ChainAllocationDispatch[] memory chains =
             new IAeroVoter.ChainAllocationDispatch[](0);
 
@@ -128,36 +110,37 @@ contract SaeroVoteVaultForkTest is Test {
             chainId: AeroBaseAddresses.BASE_CHAIN_ID, gasLimit: 0, value: 0, gauges: gaugeWeights
         });
 
-        // Advance past allocate cooldown if the stake was recently allocated.
         vm.warp(block.timestamp + ALLOCATE_COOLDOWN + 1);
 
         vm.prank(stranger);
         vm.expectRevert(
-            abi.encodeWithSelector(ISaeroVoteVault.UnauthorizedVoteMaintainer.selector, stranger)
+            abi.encodeWithSelector(ISaeroVeNftManager.UnauthorizedVoteMaintainer.selector, stranger)
         );
-        vault.allocate(tokenId, chains, gauges, stranger);
+        manager.allocate(aeroVoter, chains, gauges, stranger);
+
+        address disallowed = makeAddr("disallowedVoter");
+        vm.prank(maintainer);
+        vm.expectRevert(
+            abi.encodeWithSelector(ISaeroVeNftManager.VoterNotAllowed.selector, disallowed)
+        );
+        manager.allocate(IAeroVoter(disallowed), chains, gauges, maintainer);
 
         vm.prank(maintainer);
-        vault.allocate(tokenId, chains, gauges, maintainer);
+        manager.allocate(aeroVoter, chains, gauges, maintainer);
 
-        assertEq(ve.ownerOf(tokenId), address(vault));
-        assertTrue(vault.isHeld(tokenId));
+        assertEq(ve.ownerOf(tokenId), address(manager));
+        assertEq(manager.mTokenId(), tokenId);
         assertEq(
             aeroVoter.allocationChainAmounts(tokenId, AeroBaseAddresses.BASE_CHAIN_ID), baseBudget
         );
     }
 
-    function _depositFromHolder() internal {
+    function _moveTokenToManager() internal {
         vm.prank(holder);
-        ve.approve(ledger, tokenId);
-
+        ve.approve(address(this), tokenId);
+        // Pull as test contract then safeTransfer so onERC721Received registers mTokenId.
         vm.prank(holder);
-        ve.transferFrom(holder, ledger, tokenId);
-
-        vm.prank(ledger);
-        ve.approve(address(vault), tokenId);
-
-        vm.prank(ledger);
-        vault.deposit(tokenId);
+        ve.transferFrom(holder, address(this), tokenId);
+        ve.safeTransferFrom(address(this), address(manager), tokenId);
     }
 }
